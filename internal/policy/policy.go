@@ -58,14 +58,15 @@ type ResourcePolicy struct {
 }
 
 type ShellPolicy struct {
-	Enabled           bool     `yaml:"enabled"`
-	RunAs             string   `yaml:"run_as,omitempty"`
-	CWDRoots          []string `yaml:"cwd_roots"`
-	MaxRuntimeSeconds int      `yaml:"max_runtime_seconds"`
-	MaxOutputBytes    int      `yaml:"max_output_bytes"`
-	MaxMemoryBytes    int64    `yaml:"max_memory_bytes,omitempty"`
-	MaxTasks          int      `yaml:"max_tasks,omitempty"`
-	AllowHostRead     bool     `yaml:"allow_host_read,omitempty"`
+	InteractiveEnabled bool     `yaml:"interactive_enabled,omitempty"`
+	Enabled            bool     `yaml:"enabled"`
+	RunAs              string   `yaml:"run_as,omitempty"`
+	CWDRoots           []string `yaml:"cwd_roots"`
+	MaxRuntimeSeconds  int      `yaml:"max_runtime_seconds"`
+	MaxOutputBytes     int      `yaml:"max_output_bytes"`
+	MaxMemoryBytes     int64    `yaml:"max_memory_bytes,omitempty"`
+	MaxTasks           int      `yaml:"max_tasks,omitempty"`
+	AllowHostRead      bool     `yaml:"allow_host_read,omitempty"`
 }
 
 type PrivilegePolicy struct {

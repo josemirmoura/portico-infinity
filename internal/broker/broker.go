@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -693,6 +694,8 @@ func (b *Broker) handle(ctx context.Context, req wire.Request) wire.Response {
 			return deny(req.ID, "invocation_required", "job start requires invocation id")
 		}
 		return b.startShellJob(ctx, req, false)
+	case "job.input":
+		return b.inputInteractiveJob(ctx, req)
 	case "job.status":
 		if b.Jobs == nil {
 			return deny(req.ID, "jobs_unavailable", "job manager is not configured")
@@ -1110,6 +1113,7 @@ func (b *Broker) adminMutation(ctx context.Context, req wire.Request, lockResour
 }
 
 type shellStartArgs struct {
+	Interactive    bool   `json:"interactive,omitempty"`
 	Command        string `json:"command"`
 	CWD            string `json:"cwd"`
 	RuntimeSeconds int    `json:"runtime_seconds,omitempty"`
@@ -1149,6 +1153,17 @@ func (b *Broker) startShellJob(ctx context.Context, req wire.Request, admin bool
 	var in shellStartArgs
 	if err := json.Unmarshal(req.Args, &in); err != nil {
 		return deny(req.ID, "invalid_args", err.Error())
+	}
+	if in.Interactive && (req.Tool != "job.start" || admin || !b.Policy.Shell.InteractiveEnabled || b.Policy.ShellMayReadHost() ||
+		b.Policy.Network.Mode != "blocked" || !b.Policy.CanShellCWD(in.CWD) || req.GrantID != "" ||
+		hostexec.Root() != "" || b.Policy.Shell.RunAs == "" || b.Policy.Shell.RunAs == "root" || b.Policy.Shell.RunAs == "0") {
+		return deny(req.ID, "permission_denied", "interactive session is not enabled for this scoped shell")
+	}
+	if in.Interactive {
+		account, err := user.Lookup(b.Policy.Shell.RunAs)
+		if err != nil || account.Uid == "0" {
+			return deny(req.ID, "permission_denied", "interactive executor must be a known nonroot account")
+		}
 	}
 	if strings.TrimSpace(in.Command) == "" || in.CWD == "" {
 		return deny(req.ID, "invalid_args", "command and cwd are required")
@@ -1259,7 +1274,8 @@ func (b *Broker) startShellJob(ctx context.Context, req wire.Request, admin bool
 	}
 
 	spec := sandbox.Spec{
-		Unit: shellUnit(req.InvocationID), User: user, Command: in.Command, CWD: in.CWD,
+		Interactive: in.Interactive,
+		Unit:        shellUnit(req.InvocationID), User: user, Command: in.Command, CWD: in.CWD,
 		ReadOnlyPaths: uniqueStrings(readOnly), ReadWritePaths: uniqueStrings(readWrite),
 		InaccessiblePaths: inaccessible, IsolateFilesystem: isolateFilesystem,
 		Runtime: runtimeRequested, MemoryMaxBytes: memory, TasksMax: tasks,
