@@ -58,14 +58,15 @@ type ResourcePolicy struct {
 }
 
 type ShellPolicy struct {
-	Enabled           bool     `yaml:"enabled"`
-	RunAs             string   `yaml:"run_as,omitempty"`
-	CWDRoots          []string `yaml:"cwd_roots"`
-	MaxRuntimeSeconds int      `yaml:"max_runtime_seconds"`
-	MaxOutputBytes    int      `yaml:"max_output_bytes"`
-	MaxMemoryBytes    int64    `yaml:"max_memory_bytes,omitempty"`
-	MaxTasks          int      `yaml:"max_tasks,omitempty"`
-	AllowHostRead     bool     `yaml:"allow_host_read,omitempty"`
+	InteractiveEnabled bool     `yaml:"interactive_enabled,omitempty"`
+	Enabled            bool     `yaml:"enabled"`
+	RunAs              string   `yaml:"run_as,omitempty"`
+	CWDRoots           []string `yaml:"cwd_roots"`
+	MaxRuntimeSeconds  int      `yaml:"max_runtime_seconds"`
+	MaxOutputBytes     int      `yaml:"max_output_bytes"`
+	MaxMemoryBytes     int64    `yaml:"max_memory_bytes,omitempty"`
+	MaxTasks           int      `yaml:"max_tasks,omitempty"`
+	AllowHostRead      bool     `yaml:"allow_host_read,omitempty"`
 }
 
 type PrivilegePolicy struct {
@@ -136,11 +137,21 @@ func (c *Config) ValidatePhysicalScope(root string, wholeHost bool) error {
 		}
 		return nil
 	}
-	if err := check("filesystem.read", c.Filesystem.Read); err != nil { return err }
-	if err := check("filesystem.write", c.Filesystem.Write); err != nil { return err }
-	if err := check("shell.cwd_roots", c.Shell.CWDRoots); err != nil { return err }
-	if err := check("compose.inspect", c.Compose.Inspect); err != nil { return err }
-	if err := check("compose.manage", c.Compose.Manage); err != nil { return err }
+	if err := check("filesystem.read", c.Filesystem.Read); err != nil {
+		return err
+	}
+	if err := check("filesystem.write", c.Filesystem.Write); err != nil {
+		return err
+	}
+	if err := check("shell.cwd_roots", c.Shell.CWDRoots); err != nil {
+		return err
+	}
+	if err := check("compose.inspect", c.Compose.Inspect); err != nil {
+		return err
+	}
+	if err := check("compose.manage", c.Compose.Manage); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -187,7 +198,6 @@ func matchAny(patterns []string, value string) bool {
 	}
 	return false
 }
-
 
 func containsAction(actions []string, action string) bool {
 	action = NormalizeCapability(action)
@@ -248,7 +258,6 @@ func (c *Config) CanUser(name, action string) bool {
 	}
 	return matchAny(c.Users.Manage, name)
 }
-
 
 func (c *Config) CanGroup(name, action string) bool {
 	if !matchAny(c.Groups.Actions, action) {
@@ -315,7 +324,7 @@ func (c *Config) CanDocker(name, action string) bool {
 	if !matchAny(c.Docker.Actions, action) {
 		return false
 	}
-	if action == "inspect" || action == "logs" {
+	if action == "inspect" || action == "logs" || action == "log_summary" {
 		return matchAny(c.Docker.Inspect, name) || matchAny(c.Docker.Manage, name)
 	}
 	return matchAny(c.Docker.Manage, name)
@@ -340,7 +349,6 @@ func (c *Config) CanGrant(capability string) bool {
 	}
 	return false
 }
-
 
 func (c *Config) ShellRuntimeLimit() time.Duration {
 	seconds := c.Shell.MaxRuntimeSeconds

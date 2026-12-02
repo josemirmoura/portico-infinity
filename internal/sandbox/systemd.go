@@ -10,19 +10,20 @@ import (
 )
 
 type Spec struct {
-	Unit           string
-	User           string
-	Command        string
-	CWD            string
-	ReadOnlyPaths  []string
+	Interactive       bool
+	Unit              string
+	User              string
+	Command           string
+	CWD               string
+	ReadOnlyPaths     []string
 	ReadWritePaths    []string
 	InaccessiblePaths []string
 	IsolateFilesystem bool
 	Runtime           time.Duration
-	MemoryMaxBytes int64
-	TasksMax       int
-	NetworkMode    string
-	Admin          bool
+	MemoryMaxBytes    int64
+	TasksMax          int
+	NetworkMode       string
+	Admin             bool
 }
 
 func BuildSystemdRunArgs(s Spec) ([]string, error) {
@@ -148,6 +149,22 @@ func BuildSystemdRunArgs(s Spec) ([]string, error) {
 		return nil, errors.New("hostname/IP egress allowlist is not implemented; fail closed")
 	default:
 		return nil, fmt.Errorf("unsupported network mode %q", s.NetworkMode)
+	}
+	if s.Interactive {
+		if s.Admin || !s.IsolateFilesystem || s.NetworkMode != "blocked" {
+			return nil, errors.New("interactive shell requires a nonprivileged isolated network-blocked sandbox")
+		}
+		for i, arg := range args {
+			switch arg {
+			case "--no-block":
+				args[i] = "--pipe"
+			case "--property=Type=oneshot":
+				args[i] = "--property=Type=exec"
+			case "--property=RemainAfterExit=yes":
+				args[i] = "--property=RemainAfterExit=no"
+			}
+		}
+		args = append(args, "--wait", "--property=KillMode=control-group", "--property=TimeoutStopSec=2s")
 	}
 	args = append(args, "--", "/usr/bin/sh", "-c", s.Command)
 	return args, nil

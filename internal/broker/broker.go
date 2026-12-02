@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -29,27 +30,27 @@ import (
 )
 
 type Broker struct {
-	Policy          *policy.Config
-	FS              *securefs.Manager
-	State           *state.Store
-	Services        ServiceManager
-	Docker          DockerManager
-	Jobs            *jobs.Manager
-	ComposeRetirer ComposeUnitRetirer // Infinity-only; nil in Community
-	composeReconcileMu sync.Mutex
+	Policy                  *policy.Config
+	FS                      *securefs.Manager
+	State                   *state.Store
+	Services                ServiceManager
+	Docker                  DockerManager
+	Jobs                    *jobs.Manager
+	ComposeRetirer          ComposeUnitRetirer // Infinity-only; nil in Community
+	composeReconcileMu      sync.Mutex
 	composeReconcileCreated time.Time
-	composeReconcileID string
-	AdminToken      string
-	ExpectedSubject string
-	InstanceID      string
-	InstanceName    string
-	elevationMu     sync.Mutex
+	composeReconcileID      string
+	AdminToken              string
+	ExpectedSubject         string
+	InstanceID              string
+	InstanceName            string
+	elevationMu             sync.Mutex
 	// Serialize mutating requests through pre-intent and final journal outcome.
 	// No second mutation can pass the health fence while another is failing.
-	auditMutationMu   sync.Mutex
+	auditMutationMu sync.Mutex
 	// Once durable audit fails, refuse new external mutations until an operator
 	// reconciles and restarts the Broker. Never automatically clear this latch.
-	auditDegraded    atomic.Bool
+	auditDegraded atomic.Bool
 	// Fault injection for package-local tests; production always uses State.
 	auditAppendForTest func(context.Context, state.AuditEvent) (string, error)
 }
@@ -66,7 +67,7 @@ func auditedReadOnlyTool(tool string) bool {
 		"permissions.list_root_access",
 		"file.read", "file.read_test", "file.list", "file.stat", "file.hash",
 		"service.list", "service.status", "service.logs",
-		"docker.list", "docker.inspect", "docker.logs",
+		"docker.list", "docker.inspect", "docker.logs", "docker.log_summary",
 		"compose.validate", "job.status", "job.tail", "package.list",
 		"user.list", "user.inspect", "group.list", "group.inspect",
 		"firewall.status", "admin.approval.list", "admin.audit.tail",
@@ -391,7 +392,7 @@ func (b *Broker) handle(ctx context.Context, req wire.Request) wire.Response {
 			return map[string]any{"path": req.Resource, "sha256": sum, "patched": err == nil}, err
 		})
 	case "file.copy.start":
-        return b.startFilecopy(ctx, req)
+		return b.startFilecopy(ctx, req)
 	case "file.copy":
 		fs, fsErr := b.effectiveFS(ctx, req.Subject)
 		if fsErr != nil {
@@ -600,6 +601,18 @@ func (b *Broker) handle(ctx context.Context, req wire.Request) wire.Response {
 			return deny(req.ID, "docker_error", err.Error())
 		}
 		return ok(req.ID, info)
+	case "docker.log_summary":
+		if b.Docker == nil {
+			return deny(req.ID, "docker_unavailable", "docker manager is not configured")
+		}
+		if !b.Policy.CanDocker(req.Resource, "log_summary") {
+			return deny(req.ID, "permission_denied", "docker log summary is outside policy")
+		}
+		logs, err := b.Docker.Logs(ctx, req.Resource, 30)
+		if err != nil {
+			return deny(req.ID, "docker_error", "log summary unavailable")
+		}
+		return ok(req.ID, map[string]any{"resource": req.Resource, "summary": summarizeOperationalLogs(logs)})
 	case "docker.logs":
 		if b.Docker == nil {
 			return deny(req.ID, "docker_unavailable", "docker manager is not configured")
@@ -681,18 +694,24 @@ func (b *Broker) handle(ctx context.Context, req wire.Request) wire.Response {
 			return deny(req.ID, "invocation_required", "job start requires invocation id")
 		}
 		return b.startShellJob(ctx, req, false)
+	case "job.input":
+		return b.inputInteractiveJob(ctx, req)
 	case "job.status":
 		if b.Jobs == nil {
 			return deny(req.ID, "jobs_unavailable", "job manager is not configured")
 		}
 		if b.State != nil {
 			stored, getErr := b.State.GetJob(ctx, req.Resource)
-            if getErr == nil && stored.Tool == "file.copy.start" {
-                if stored.Subject != req.Subject { return deny(req.ID, "job_error", "job belongs to another subject") }
-                result, statusErr := b.filecopyStatus(ctx, stored)
-                if statusErr != nil { return deny(req.ID, "reconcile_required", statusErr.Error()) }
-                return ok(req.ID, result)
-            }
+			if getErr == nil && stored.Tool == "file.copy.start" {
+				if stored.Subject != req.Subject {
+					return deny(req.ID, "job_error", "job belongs to another subject")
+				}
+				result, statusErr := b.filecopyStatus(ctx, stored)
+				if statusErr != nil {
+					return deny(req.ID, "reconcile_required", statusErr.Error())
+				}
+				return ok(req.ID, result)
+			}
 			if getErr == nil && strings.HasPrefix(stored.Tool, "compose.") {
 				if stored.Subject != req.Subject {
 					return deny(req.ID, "job_error", "job belongs to another subject")
@@ -741,9 +760,9 @@ func (b *Broker) handle(ctx context.Context, req wire.Request) wire.Response {
 		}
 		if b.State != nil {
 			stored, lookupErr := b.State.GetJob(ctx, req.Resource)
-            if lookupErr == nil && stored.Tool == "file.copy.start" {
-                return b.cancelFilecopy(ctx, req, stored)
-            }
+			if lookupErr == nil && stored.Tool == "file.copy.start" {
+				return b.cancelFilecopy(ctx, req, stored)
+			}
 			if lookupErr == nil && strings.HasPrefix(stored.Tool, "compose.") {
 				if stored.Subject != req.Subject {
 					return deny(req.ID, "job_error", "job belongs to another subject")
@@ -925,9 +944,11 @@ func (b *Broker) handle(ctx context.Context, req wire.Request) wire.Response {
 			return deny(req.ID, "state_error", err.Error())
 		}
 		physicalRoots, err := policy.PhysicalRoots()
-		if err != nil { return deny(req.ID, "scope_unavailable", err.Error()) }
+		if err != nil {
+			return deny(req.ID, "scope_unavailable", err.Error())
+		}
 		return ok(req.ID, map[string]any{
-			"physical_scope_root": os.Getenv("VPS_AGENT_PHYSICAL_SCOPE_ROOT"),
+			"physical_scope_root":  os.Getenv("VPS_AGENT_PHYSICAL_SCOPE_ROOT"),
 			"physical_scope_roots": physicalRoots,
 			"static": map[string]any{
 				"filesystem_read":  b.Policy.Filesystem.Read,
@@ -1092,6 +1113,7 @@ func (b *Broker) adminMutation(ctx context.Context, req wire.Request, lockResour
 }
 
 type shellStartArgs struct {
+	Interactive    bool   `json:"interactive,omitempty"`
 	Command        string `json:"command"`
 	CWD            string `json:"cwd"`
 	RuntimeSeconds int    `json:"runtime_seconds,omitempty"`
@@ -1131,6 +1153,17 @@ func (b *Broker) startShellJob(ctx context.Context, req wire.Request, admin bool
 	var in shellStartArgs
 	if err := json.Unmarshal(req.Args, &in); err != nil {
 		return deny(req.ID, "invalid_args", err.Error())
+	}
+	if in.Interactive && (req.Tool != "job.start" || admin || !b.Policy.Shell.InteractiveEnabled || b.Policy.ShellMayReadHost() ||
+		b.Policy.Network.Mode != "blocked" || !b.Policy.CanShellCWD(in.CWD) || req.GrantID != "" ||
+		hostexec.Root() != "" || b.Policy.Shell.RunAs == "" || b.Policy.Shell.RunAs == "root" || b.Policy.Shell.RunAs == "0") {
+		return deny(req.ID, "permission_denied", "interactive session is not enabled for this scoped shell")
+	}
+	if in.Interactive {
+		account, err := user.Lookup(b.Policy.Shell.RunAs)
+		if err != nil || account.Uid == "0" {
+			return deny(req.ID, "permission_denied", "interactive executor must be a known nonroot account")
+		}
 	}
 	if strings.TrimSpace(in.Command) == "" || in.CWD == "" {
 		return deny(req.ID, "invalid_args", "command and cwd are required")
@@ -1241,7 +1274,8 @@ func (b *Broker) startShellJob(ctx context.Context, req wire.Request, admin bool
 	}
 
 	spec := sandbox.Spec{
-		Unit: shellUnit(req.InvocationID), User: user, Command: in.Command, CWD: in.CWD,
+		Interactive: in.Interactive,
+		Unit:        shellUnit(req.InvocationID), User: user, Command: in.Command, CWD: in.CWD,
 		ReadOnlyPaths: uniqueStrings(readOnly), ReadWritePaths: uniqueStrings(readWrite),
 		InaccessiblePaths: inaccessible, IsolateFilesystem: isolateFilesystem,
 		Runtime: runtimeRequested, MemoryMaxBytes: memory, TasksMax: tasks,
@@ -1286,9 +1320,13 @@ func (b *Broker) activeRootDelegations(ctx context.Context, subject string) ([]s
 		return b.State.ListActiveRootDelegations(ctx, subject)
 	}
 	roots, err := policy.PhysicalRoots()
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	delegations, err := b.State.ListActiveRootDelegations(ctx, subject)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	allowed := make([]state.RootDelegation, 0, len(delegations))
 	for _, d := range delegations {
 		if pathWithinAnyRoot(roots, d.Root) {
@@ -1384,7 +1422,9 @@ func (b *Broker) normalizeDelegatedRoot(root, access string) (string, string, er
 		return "", "", errors.New("access must be read, work, or compose")
 	}
 	roots, err := policy.PhysicalRoots()
-	if err != nil { return "", "", err }
+	if err != nil {
+		return "", "", err
+	}
 	if !pathWithinAnyRoot(roots, root) {
 		return "", "", fmt.Errorf("root %q is outside physical scope", root)
 	}
@@ -1471,10 +1511,14 @@ func (b *Broker) requestRootAccess(ctx context.Context, req wire.Request) wire.R
 		return deny(req.ID, "approval_unavailable", err.Error())
 	}
 	ceilings, err := policy.PhysicalRoots()
-	if err != nil { return deny(req.ID, "scope_unavailable", err.Error()) }
+	if err != nil {
+		return deny(req.ID, "scope_unavailable", err.Error())
+	}
 	ceilingWide := false
 	for _, ceiling := range ceilings {
-		if ceiling == root { ceilingWide = true }
+		if ceiling == root {
+			ceilingWide = true
+		}
 	}
 	result, _ := json.Marshal(map[string]any{
 		"request_id":             a.ID,
@@ -1828,10 +1872,16 @@ func (b *Broker) mkdir(ctx context.Context, req wire.Request, fs *securefs.Manag
 			return deny(req.ID, "permission_denied", "shell workspace creation is Infinity-only")
 		}
 		allowed, err := b.canShellCWD(ctx, req.Subject, req.Resource)
-		if err != nil { return deny(req.ID, "state_error", err.Error()) }
-		if !allowed { return deny(req.ID, "permission_denied", "shell workspace is outside authorized shell roots") }
+		if err != nil {
+			return deny(req.ID, "state_error", err.Error())
+		}
+		if !allowed {
+			return deny(req.ID, "permission_denied", "shell workspace is outside authorized shell roots")
+		}
 		runAs := b.Policy.Shell.RunAs
-		if runAs == "" { runAs = "vps-agent-exec" }
+		if runAs == "" {
+			runAs = "vps-agent-exec"
+		}
 		shellUID, shellGID, err = resolveHostShellAccount(ctx, runAs)
 		if err != nil {
 			// Fail closed. Do not replace the host identity with the Broker
