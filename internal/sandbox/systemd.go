@@ -60,7 +60,6 @@ func BuildSystemdRunArgs(s Spec) ([]string, error) {
 		"--property=RemainAfterExit=yes",
 		"--property=TimeoutStartSec=" + strconv.FormatInt(int64(s.Runtime.Seconds())+1, 10),
 		"--property=NoNewPrivileges=yes",
-		"--property=ProtectHome=yes",
 		"--property=ProtectProc=invisible",
 		"--property=ProcSubset=pid",
 		"--property=PrivateDevices=yes",
@@ -78,6 +77,7 @@ func BuildSystemdRunArgs(s Spec) ([]string, error) {
 		// toolchain plus paths explicitly delegated by policy.
 		args = append(args,
 			"--property=TemporaryFileSystem=/:ro",
+			"--property=ProtectHome=tmpfs",
 			"--property=CapabilityBoundingSet=",
 			"--property=AmbientCapabilities=",
 			"--property=BindReadOnlyPaths=/usr",
@@ -97,6 +97,7 @@ func BuildSystemdRunArgs(s Spec) ([]string, error) {
 		)
 	} else {
 		args = append(args,
+			"--property=ProtectHome=yes",
 			"--property=PrivateTmp=yes",
 			"--property=ProtectSystem=strict",
 		)

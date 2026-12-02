@@ -99,3 +99,29 @@ func TestBuildSystemdRunArgsFilesystemWhitelist(t *testing.T) {
 		t.Fatal("PrivateTmp would hide authorized /tmp roots in whitelist mode")
 	}
 }
+
+func TestIsolatedHomeUsesEmptyHomeAndExplicitBind(t *testing.T) {
+	args, err := BuildSystemdRunArgs(Spec{
+		Unit: "job-home", User: "vps-agent-exec", Command: "pwd",
+		CWD: "/home/operator/project", ReadWritePaths: []string{"/home/operator/project"},
+		IsolateFilesystem: true, NetworkMode: "blocked",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"--property=TemporaryFileSystem=/:ro",
+		"--property=ProtectHome=tmpfs",
+		"--property=BindPaths=/home/operator/project",
+		"--property=PrivateNetwork=yes",
+	} {
+		if !slices.Contains(args, expected) {
+			t.Fatalf("missing %s", expected)
+		}
+	}
+	for _, forbidden := range []string{"--property=ProtectHome=no", "--property=ProtectHome=yes", "--property=BindPaths=/home", "--property=BindPaths=/home/operator"} {
+		if slices.Contains(args, forbidden) {
+			t.Fatalf("unexpected %s", forbidden)
+		}
+	}
+}
