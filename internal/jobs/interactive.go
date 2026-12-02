@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
@@ -97,16 +98,16 @@ func (r *InteractiveRunner) Start(ctx context.Context, spec sandbox.Spec) (Job, 
 	cmd.WaitDelay = 2 * time.Second
 	if err = cmd.Start(); err != nil {
 		cancel()
-		reader.Close()
-		writer.Close()
-		return Job{}, errors.New("interactive process could not start")
+		return Job{}, errors.Join(errors.New("interactive process could not start"), reader.Close(), writer.Close())
 	}
-	reader.Close()
+	if err := reader.Close(); err != nil {
+		slog.Warn("interactive parent pipe close failed")
+	}
 	r.sessions[spec.Unit] = s
 	go func() {
 		defer cancel()
 		err := cmd.Wait()
-		s.input.Close()
+		closeErr := s.input.Close()
 		code := 0
 		if err != nil {
 			code = 1
@@ -115,7 +116,7 @@ func (r *InteractiveRunner) Start(ctx context.Context, spec sandbox.Spec) (Job, 
 				code = exit.ExitCode()
 			}
 		}
-		if life.Err() != nil {
+		if life.Err() != nil || (closeErr != nil && !errors.Is(closeErr, os.ErrClosed)) {
 			code = 1
 		}
 		s.mu.Lock()
@@ -172,7 +173,9 @@ func (r *InteractiveRunner) Cancel(ctx context.Context, j Job) error {
 		return err
 	}
 	if s := r.get(j.ID); s != nil {
-		s.input.Close()
+		if err := s.input.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			return errors.New("unit stopped but input pipe cleanup failed")
+		}
 	}
 	return nil
 }
