@@ -111,7 +111,7 @@ func TestElevatedWorkspaceDropsHostCapabilitiesAndNamespaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"--uid=root", "--property=TemporaryFileSystem=/:ro", "--property=CapabilityBoundingSet=", "--property=PrivateUsers=yes", "--property=RestrictNamespaces=yes", "--property=PrivateIPC=yes", "--property=InaccessiblePaths=-/proc", "--property=BindPaths=/opt/app"} {
+	for _, want := range []string{"--uid=root", "--property=TemporaryFileSystem=/:ro", "--property=CapabilityBoundingSet=", "--property=SystemCallArchitectures=native", "--property=RestrictNamespaces=yes", "--property=PrivateIPC=yes", "--property=InaccessiblePaths=-/proc", "--property=BindPaths=/opt/app"} {
 		if !slices.Contains(args, want) {
 			t.Fatalf("missing %q", want)
 		}
