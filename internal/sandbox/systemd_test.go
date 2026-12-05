@@ -54,6 +54,11 @@ func TestBuildSystemdRunArgsPreservesExitStatus(t *testing.T) {
             t.Fatalf("missing %q from %v", expected, args)
         }
     }
+    for _, arg := range args {
+        if strings.HasPrefix(arg, "--property=RuntimeMaxSec=") {
+            t.Fatal("RuntimeMaxSec does not apply to oneshot units")
+        }
+    }
     if slices.Contains(args, "--collect") {
         t.Fatal("collected transient units lose terminal exit evidence before broker reconciliation")
     }
