@@ -71,7 +71,6 @@ func BuildSystemdRunArgs(s Spec) ([]string, error) {
 		"--property=LockPersonality=yes",
 		"--property=MemoryMax=" + strconv.FormatInt(s.MemoryMaxBytes, 10),
 		"--property=TasksMax=" + strconv.Itoa(s.TasksMax),
-		"--property=RuntimeMaxSec=" + strconv.FormatInt(int64(s.Runtime.Seconds()), 10),
 	}
 	if s.IsolateFilesystem {
 		// Start from an empty read-only root and bind back only the runtime
