@@ -12,7 +12,7 @@ const envHostRoot = "VPS_AGENT_HOST_ROOT"
 
 var allowedCommands = map[string]struct{}{
 	"apt-get": {}, "cat": {}, "df": {}, "docker": {}, "dpkg-query": {}, "getent": {},
-	"groupadd": {}, "groupdel": {}, "hostname": {}, "journalctl": {}, "ps": {}, "ss": {},
+	"groupadd": {}, "groupdel": {}, "hostname": {}, "nvidia-smi": {}, "journalctl": {}, "ps": {}, "ss": {},
 	"systemctl": {}, "systemd-run": {}, "ufw": {},
 	"useradd": {}, "userdel": {}, "usermod": {},
 }

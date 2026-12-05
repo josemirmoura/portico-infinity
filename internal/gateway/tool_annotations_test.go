@@ -12,6 +12,7 @@ func TestPublicToolAnnotationCatalog(t *testing.T) {
 		{"system.health", true, false, true, false},
 		{"system.disk", true, false, true, false},
 		{"system.memory", true, false, true, false},
+		{"system.gpu", true, false, true, false},
 		{"file.read_test", true, false, true, false},
 		{"file.write_test", false, true, true, false},
 		{"file.read", true, false, true, false},
