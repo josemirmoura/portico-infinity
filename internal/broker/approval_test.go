@@ -3,6 +3,9 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -35,7 +38,7 @@ func TestElevationRequiresOutOfBandOperatorDecision(t *testing.T) {
 			StepUpAuth:        true,
 		},
 		Network: policy.NetworkPolicy{
-			Mode: "blocked",
+			Mode:                                 "blocked",
 			UnrestrictedRequiresSeparateApproval: true,
 		},
 	}
@@ -121,7 +124,6 @@ func TestElevationRequiresOutOfBandOperatorDecision(t *testing.T) {
 		t.Fatalf("expired grant accepted: ok=%v err=%v", ok, err)
 	}
 }
-
 
 type revokeTestRunner struct {
 	cancelled []string
@@ -210,5 +212,135 @@ func TestRevokeAllCancelsAlreadyRunningElevatedJobs(t *testing.T) {
 	}
 	if rec.State != "cancelled" {
 		t.Fatalf("job state=%q, want cancelled", rec.State)
+	}
+}
+
+func TestElevationPollReturnsOnlyLiveOwnGrant(t *testing.T) {
+	ctx := context.Background()
+	store, err := state.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	cfg := &policy.Config{Version: 1, Mode: "full", Enabled: true, Features: policy.Features{FullModeEnabled: true}, Capabilities: []string{"shell.admin"}}
+	b := &Broker{State: store, Policy: cfg, AdminToken: "operator-secret"}
+	a, err := store.CreateApproval(ctx, "alice", []string{"shell.admin"}, time.Minute, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]any{"request_id": a.ID})
+	poll := func(subject string) (wire.Response, map[string]any) {
+		resp := b.Handle(ctx, wire.Request{Subject: subject, Tool: "permissions.approval_status", Args: args})
+		var out map[string]any
+		if resp.OK {
+			if err := json.Unmarshal(resp.Result, &out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return resp, out
+	}
+	if r, p := poll("alice"); !r.OK || p["status"] != "pending" || p["grant_id"] != nil {
+		t.Fatalf("pending: %v", p)
+	}
+	if r, _ := poll("bob"); r.OK {
+		t.Fatal("foreign approval disclosed")
+	}
+	resolved, err := store.ResolveApproval(ctx, a, "approved", state.AuditEvent{Subject: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, p := poll("alice"); !r.OK || p["status"] != "approved" || p["grant_id"] != resolved.Grant.ID || p["grant_expires_at"] == nil {
+		t.Fatalf("approved: %v", p)
+	}
+	if r, _ := poll("bob"); r.OK {
+		t.Fatal("foreign grant disclosed")
+	}
+	cfg.Capabilities = nil
+	if r, p := poll("alice"); !r.OK || p["status"] != "unavailable" || p["grant_id"] != nil {
+		t.Fatalf("policy removed: %v", p)
+	}
+	cfg.Capabilities = []string{"shell.admin"}
+	if err := store.RevokeAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r, p := poll("alice"); !r.OK || p["status"] != "revoked" || p["grant_id"] != nil {
+		t.Fatalf("revoked: %v", p)
+	}
+	expired, err := store.CreateApproval(ctx, "alice", []string{"shell.admin"}, time.Nanosecond, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ResolveApproval(ctx, expired, "approved", state.AuditEvent{Subject: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	args, _ = json.Marshal(map[string]any{"request_id": expired.ID})
+	if r, p := poll("alice"); !r.OK || p["status"] != "expired" || p["grant_id"] != nil {
+		t.Fatalf("expired: %v", p)
+	}
+}
+
+type elevatedWorkspaceTestRunner struct {
+	revokeTestRunner
+	spec   sandbox.Spec
+	starts int
+}
+
+func (r *elevatedWorkspaceTestRunner) Start(ctx context.Context, spec sandbox.Spec) (jobs.Job, error) {
+	r.spec = spec
+	r.starts++
+	return r.revokeTestRunner.Start(ctx, spec)
+}
+
+func TestInfinityElevationMountsOnlyApprovedWorkspace(t *testing.T) {
+	ctx := context.Background()
+	host := t.TempDir()
+	t.Setenv("VPS_AGENT_HOST_ROOT", host)
+	t.Setenv("VPS_AGENT_INFINITY_PROTECTED_ROOT", "/srv/portico-infinity")
+	t.Setenv("VPS_AGENT_PHYSICAL_SCOPE_ROOT", "/opt")
+	t.Setenv("VPS_AGENT_PHYSICAL_SCOPE_ROOTS", `["/opt","/home"]`)
+	for _, p := range []string{"/opt/project", "/home/unrelated"} {
+		if err := os.MkdirAll(filepath.Join(host, p), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Unrelated secret must not expand the elevated shell's scan or mounts.
+	if err := os.WriteFile(filepath.Join(host, "/home/unrelated/.env"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(host, "/opt/project/.env"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	runner := &elevatedWorkspaceTestRunner{}
+	b := &Broker{State: store, Jobs: &jobs.Manager{State: store, Runner: runner}, Policy: &policy.Config{
+		Version: 1, Mode: "full", Enabled: true, Features: policy.Features{FullModeEnabled: true}, Capabilities: []string{"shell.admin"},
+		Filesystem: policy.FilesystemPolicy{Read: []string{"/opt", "/home"}, Write: []string{"/opt", "/home"}},
+		Shell:      policy.ShellPolicy{Enabled: true, CWDRoots: []string{"/opt"}},
+		Network:    policy.NetworkPolicy{Mode: "blocked"},
+	}}
+	grant, err := store.IssueGrant(ctx, "alice", []string{"shell.admin"}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(cwd, id string) wire.Response {
+		args, _ := json.Marshal(map[string]any{"command": "id -u", "cwd": cwd, "runtime_seconds": 5})
+		return b.Handle(ctx, wire.Request{Subject: "alice", Tool: "shell.exec_admin", Resource: cwd, GrantID: grant.ID, InvocationID: id, Args: args})
+	}
+	if r := call("/opt", "broad"); r.OK {
+		t.Fatal("broad root accepted")
+	}
+	if r := call("/opt/project", "valid"); !r.OK {
+		t.Fatalf("workspace rejected: %+v", r.Error)
+	}
+	if runner.starts != 1 || !runner.spec.Admin || !runner.spec.IsolateFilesystem || runner.spec.User != "root" || !reflect.DeepEqual(runner.spec.ReadWritePaths, []string{"/opt/project"}) || !reflect.DeepEqual(runner.spec.InaccessiblePaths, []string{"/opt/project/.env"}) {
+		t.Fatalf("unexpected elevated spec: %+v", runner.spec)
+	}
+	b.Policy.Capabilities = nil
+	if r := call("/opt/project", "removed"); r.OK {
+		t.Fatal("removed capability accepted")
 	}
 }

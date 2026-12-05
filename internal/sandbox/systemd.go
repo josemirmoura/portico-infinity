@@ -94,6 +94,20 @@ func BuildSystemdRunArgs(s Spec) ([]string, error) {
 			"--property=BindReadOnlyPaths=-/etc/localtime",
 			"--property=BindReadOnlyPaths=-/etc/timezone",
 		)
+		if s.Admin {
+			// systemd 255 configures PrivateUsers after the mount namespace,
+			// requiring access to proc uid/gid maps. Do not expose host proc.
+			// Use an empty host capability set, NoNewPrivileges, namespace
+			// restrictions, private IPC and a host-process syscall fence.
+			args = append(args,
+				"--property=SystemCallArchitectures=native",
+				"--property=RestrictNamespaces=yes",
+				"--property=PrivateIPC=yes",
+				// A tmpfs root may not contain proc at all. Mask it when present.
+				"--property=InaccessiblePaths=-/proc",
+				"--property=SystemCallFilter=~@privileged @debug @resources @mount @module @raw-io @reboot @swap kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal ptrace process_vm_readv process_vm_writev pidfd_getfd kcmp io_uring_setup io_uring_enter io_uring_register keyctl add_key request_key",
+			)
+		}
 	} else {
 		args = append(args,
 			"--property=PrivateTmp=yes",

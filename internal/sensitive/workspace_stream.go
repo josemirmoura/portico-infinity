@@ -11,7 +11,7 @@ import (
 const (
 	// MaxWorkspaceMasks keeps systemd's InaccessiblePaths arguments bounded.
 	// The number of ordinary files in a workspace has no fixed ceiling.
-	MaxWorkspaceMasks = 1024
+	MaxWorkspaceMasks     = 1024
 	MaxWorkspaceMaskBytes = 64 << 10
 )
 
@@ -21,6 +21,8 @@ const (
 //
 // Unlike the legacy Community scanner, the number of ordinary entries is not
 // capped. Only the list of sensitive masks passed to systemd is bounded.
+// Sockets and FIFOs are masked without opening IPC; devices and unsafe entries
+// remain denied. Destructive subtree scanning is unchanged.
 // Failure is always fail-closed: no shell job may start with incomplete masks.
 func ProtectedAliasesStreaming(hostRoot string, roots []string) ([]string, error) {
 	masks := make([]string, 0, 16)
@@ -56,7 +58,7 @@ func ProtectedAliasesStreaming(hostRoot string, roots []string) ([]string, error
 		}
 		// walkProtectedDirectory owns fd. Its O_NOFOLLOW/Openat2/NO_XDEV
 		// checks guard traversal against symlink and mount escapes.
-		if err := walkProtectedDirectory(fd, root, resolve, visit); err != nil {
+		if err := walkProtectedDirectory(fd, root, resolve, true, visit); err != nil {
 			return nil, fmt.Errorf("cannot safely scan shell workspace: %w", err)
 		}
 	}

@@ -61,7 +61,7 @@ func WalkProtectedSubtree(hostRoot, target string, allowedRoots []string, visit 
 	if err := unix.Fstatat(parentFD, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return fmt.Errorf("stat target: %w", err)
 	}
-	if err := inspectTreeEntry(parentFD, name, target, &st, resolve, visit); err != nil {
+	if err := inspectTreeEntry(parentFD, name, target, &st, resolve, false, visit); err != nil {
 		return err
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
@@ -72,18 +72,18 @@ func WalkProtectedSubtree(hostRoot, target string, allowedRoots []string, visit 
 	if err != nil {
 		return fmt.Errorf("unsafe target directory: %w", err)
 	}
-	return walkProtectedDirectory(fd, target, resolve, visit)
+	return walkProtectedDirectory(fd, target, resolve, false, visit)
 }
 
 func directoryOpenHow(resolve uint64) *unix.OpenHow {
 	return &unix.OpenHow{
-		Flags: uint64(unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC),
+		Flags:   uint64(unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC),
 		Resolve: resolve,
 	}
 }
 
 // fd ownership transfers to this function, including when the scan fails.
-func walkProtectedDirectory(fd int, canonical string, resolve uint64, visit func(string) error) error {
+func walkProtectedDirectory(fd int, canonical string, resolve uint64, shellScan bool, visit func(string) error) error {
 	dir := os.NewFile(uintptr(fd), canonical)
 	if dir == nil {
 		_ = unix.Close(fd)
@@ -102,7 +102,7 @@ func walkProtectedDirectory(fd int, canonical string, resolve uint64, visit func
 			if err := unix.Fstatat(fd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 				return fmt.Errorf("stat %s: %w", path, err)
 			}
-			if err := inspectTreeEntry(fd, name, path, &st, resolve, visit); err != nil {
+			if err := inspectTreeEntry(fd, name, path, &st, resolve, shellScan, visit); err != nil {
 				return err
 			}
 			if st.Mode&unix.S_IFMT != unix.S_IFDIR {
@@ -112,7 +112,7 @@ func walkProtectedDirectory(fd int, canonical string, resolve uint64, visit func
 			if err != nil {
 				return fmt.Errorf("unsafe subdirectory %s: %w", path, err)
 			}
-			if err := walkProtectedDirectory(childFD, path, resolve, visit); err != nil {
+			if err := walkProtectedDirectory(childFD, path, resolve, shellScan, visit); err != nil {
 				return err
 			}
 		}
@@ -125,13 +125,13 @@ func walkProtectedDirectory(fd int, canonical string, resolve uint64, visit func
 	}
 }
 
-func inspectTreeEntry(parentFD int, name, canonical string, st *unix.Stat_t, resolve uint64, visit func(string) error) error {
+func inspectTreeEntry(parentFD int, name, canonical string, st *unix.Stat_t, resolve uint64, shellScan bool, visit func(string) error) error {
 	mode := st.Mode & unix.S_IFMT
 	if mode != unix.S_IFLNK {
 		// Bind mounts may have the same device number as their sources. Probe
 		// each non-symlink entry with NO_XDEV, even when it is a regular file.
 		fd, err := unix.Openat2(parentFD, name, &unix.OpenHow{
-			Flags: uint64(unix.O_PATH | unix.O_CLOEXEC | unix.O_NOFOLLOW),
+			Flags:   uint64(unix.O_PATH | unix.O_CLOEXEC | unix.O_NOFOLLOW),
 			Resolve: resolve,
 		})
 		if err != nil {
@@ -141,6 +141,14 @@ func inspectTreeEntry(parentFD int, name, canonical string, st *unix.Stat_t, res
 	}
 	switch mode {
 	case unix.S_IFREG, unix.S_IFDIR, unix.S_IFLNK:
+	case unix.S_IFSOCK, unix.S_IFIFO:
+		// A shell may coexist with legitimate IPC endpoints, but must not
+		// connect to them or receive a sensitive-file exception for them.
+		// O_PATH above checks the mount boundary without opening the IPC.
+		if !shellScan || ProtectedName(canonical) {
+			return fmt.Errorf("unsupported special entry: %s", canonical)
+		}
+		return visit(canonical)
 	default:
 		return fmt.Errorf("unsupported special entry in destructive tree: %s", canonical)
 	}
