@@ -59,7 +59,7 @@ type Broker struct {
 // read-only. A missing/unknown tool cannot bypass this guard by its name.
 func auditedReadOnlyTool(tool string) bool {
 	switch tool {
-	case "system.info", "system.health", "system.disk", "system.memory",
+	case "system.info", "system.health", "system.disk", "system.memory", "system.gpu",
 		"process.list", "process.inspect", "network.listen", "network.check",
 		"permissions.status", "permissions.discover_scope",
 		"permissions.list_sensitive_access", "permissions.approval_status",
@@ -195,6 +195,11 @@ func (b *Broker) handle(ctx context.Context, req wire.Request) wire.Response {
 			return deny(req.ID, "diagnostic_error", err.Error())
 		}
 		return ok(req.ID, info)
+	case "system.gpu":
+		if !b.Policy.CanDiagnostic("system.gpu") {
+			return deny(req.ID, "permission_denied", "GPU diagnostics are disabled by policy")
+		}
+		return ok(req.ID, gpuInfo(ctx))
 	case "process.list":
 		if !b.Policy.CanDiagnostic("process.list") {
 			return deny(req.ID, "permission_denied", "process listing is disabled by policy")
