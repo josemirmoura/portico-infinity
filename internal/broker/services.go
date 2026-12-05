@@ -2,7 +2,9 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os/exec"
 		"strconv"
 	"strings"
 
@@ -60,10 +62,25 @@ func (SystemdManager) List(ctx context.Context) ([]ServiceInfo, error) {
 func (SystemdManager) Status(ctx context.Context, name string) (string, error) {
 	out, err := hostexec.CommandContext(ctx, "systemctl", "is-active", name).CombinedOutput()
 	status := strings.TrimSpace(string(out))
-	if err != nil {
+	if err != nil && !knownInactiveStatus(status, err) {
 		return status, fmt.Errorf("systemctl is-active %s: %w", name, err)
 	}
 	return status, nil
+}
+
+// systemctl is-active uses exit code 3 for known non-active states.
+// Do not suppress unknown units, transport errors, or arbitrary command failures.
+func knownInactiveStatus(status string, err error) bool {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 3 {
+		return false
+	}
+	switch status {
+	case "inactive", "failed", "activating", "deactivating", "maintenance":
+		return true
+	default:
+		return false
+	}
 }
 
 func (SystemdManager) Logs(ctx context.Context, name string, lines int) (string, error) {
