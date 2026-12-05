@@ -26,7 +26,7 @@ func safety(readOnly, destructive, idempotent, openWorld bool) toolSafety {
 func toolSafetyFor(name string) (toolSafety, bool) {
 	switch name {
 	// Read-only local inspection.
-	case "system.info", "system.health", "system.disk", "system.memory",
+	case "system.info", "system.health", "system.disk", "system.memory", "system.gpu",
 		"file.read_test", "file.read", "file.list", "file.stat", "file.hash",
 		"service.list", "service.status", "service.logs",
 		"process.list", "process.inspect", "network.listen",
