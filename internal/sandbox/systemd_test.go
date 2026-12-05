@@ -38,30 +38,32 @@ func TestBuildSystemdRunArgsBlockedNetwork(t *testing.T) {
 }
 
 func TestBuildSystemdRunArgsPreservesExitStatus(t *testing.T) {
-    args, err := BuildSystemdRunArgs(Spec{
-        Unit: "shell-terminal-proof", User: "vps-agent-exec", Command: "true",
-        CWD: "/opt/workspace", Runtime: 9 * time.Second,
-        NetworkMode: "blocked",
-    })
-    if err != nil { t.Fatal(err) }
-    for _, expected := range []string{
-        "--no-block",
-        "--property=Type=oneshot",
-        "--property=RemainAfterExit=yes",
-        "--property=TimeoutStartSec=10",
-    } {
-        if !slices.Contains(args, expected) {
-            t.Fatalf("missing %q from %v", expected, args)
-        }
-    }
-    for _, arg := range args {
-        if strings.HasPrefix(arg, "--property=RuntimeMaxSec=") {
-            t.Fatal("RuntimeMaxSec does not apply to oneshot units")
-        }
-    }
-    if slices.Contains(args, "--collect") {
-        t.Fatal("collected transient units lose terminal exit evidence before broker reconciliation")
-    }
+	args, err := BuildSystemdRunArgs(Spec{
+		Unit: "shell-terminal-proof", User: "vps-agent-exec", Command: "true",
+		CWD: "/opt/workspace", Runtime: 9 * time.Second,
+		NetworkMode: "blocked",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{
+		"--no-block",
+		"--property=Type=oneshot",
+		"--property=RemainAfterExit=yes",
+		"--property=TimeoutStartSec=10",
+	} {
+		if !slices.Contains(args, expected) {
+			t.Fatalf("missing %q from %v", expected, args)
+		}
+	}
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "--property=RuntimeMaxSec=") {
+			t.Fatal("RuntimeMaxSec does not apply to oneshot units")
+		}
+	}
+	if slices.Contains(args, "--collect") {
+		t.Fatal("collected transient units lose terminal exit evidence before broker reconciliation")
+	}
 }
 
 func TestBuildSystemdRunArgsAllowlistFailsClosed(t *testing.T) {
@@ -73,14 +75,13 @@ func TestBuildSystemdRunArgsAllowlistFailsClosed(t *testing.T) {
 	}
 }
 
-
 func TestBuildSystemdRunArgsFilesystemWhitelist(t *testing.T) {
 	args, err := BuildSystemdRunArgs(Spec{
 		Unit: "job-whitelist", User: "root", Command: "printf ok", CWD: "/opt/app",
-		ReadOnlyPaths: []string{"/opt/app", "/srv/read"},
-		ReadWritePaths: []string{"/opt/app"},
+		ReadOnlyPaths:     []string{"/opt/app", "/srv/read"},
+		ReadWritePaths:    []string{"/opt/app"},
 		IsolateFilesystem: true,
-		Runtime: time.Minute, NetworkMode: "blocked",
+		Runtime:           time.Minute, NetworkMode: "blocked",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -102,5 +103,17 @@ func TestBuildSystemdRunArgsFilesystemWhitelist(t *testing.T) {
 	}
 	if slices.Contains(args, "--property=PrivateTmp=yes") {
 		t.Fatal("PrivateTmp would hide authorized /tmp roots in whitelist mode")
+	}
+}
+
+func TestElevatedWorkspaceDropsHostCapabilitiesAndNamespaces(t *testing.T) {
+	args, err := BuildSystemdRunArgs(Spec{Unit: "admin-workspace", User: "root", Command: "id -u", CWD: "/opt/app", ReadWritePaths: []string{"/opt/app"}, IsolateFilesystem: true, Admin: true, NetworkMode: "blocked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--uid=root", "--property=TemporaryFileSystem=/:ro", "--property=CapabilityBoundingSet=", "--property=PrivateUsers=yes", "--property=RestrictNamespaces=yes", "--property=PrivateIPC=yes", "--property=InaccessiblePaths=/proc", "--property=BindPaths=/opt/app"} {
+		if !slices.Contains(args, want) {
+			t.Fatalf("missing %q", want)
+		}
 	}
 }

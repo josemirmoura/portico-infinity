@@ -94,6 +94,17 @@ func BuildSystemdRunArgs(s Spec) ([]string, error) {
 			"--property=BindReadOnlyPaths=-/etc/localtime",
 			"--property=BindReadOnlyPaths=-/etc/timezone",
 		)
+		if s.Admin {
+			// Root UID must not provide access to host process handles or IPC.
+			// User namespaces alone do not separate equal host UIDs.
+			args = append(args,
+				"--property=PrivateUsers=yes",
+				"--property=RestrictNamespaces=yes",
+				"--property=PrivateIPC=yes",
+				"--property=InaccessiblePaths=/proc",
+				"--property=SystemCallFilter=~kill tkill tgkill rt_sigqueueinfo rt_tgsigqueueinfo pidfd_send_signal ptrace process_vm_readv process_vm_writev pidfd_getfd kcmp io_uring_setup io_uring_enter io_uring_register",
+			)
+		}
 	} else {
 		args = append(args,
 			"--property=PrivateTmp=yes",

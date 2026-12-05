@@ -3,6 +3,8 @@ package broker
 import (
 	"context"
 	"encoding/json"
+	"time"
+
 	"github.com/josemirmoura/mcp-vps-agent-gateway/internal/state"
 	"github.com/josemirmoura/mcp-vps-agent-gateway/internal/wire"
 )
@@ -33,10 +35,30 @@ func (b *Broker) approvalStatus(ctx context.Context, req wire.Request) wire.Resp
 			resource, access = path, profile
 		}
 	}
-	return ok(req.ID, map[string]any{"request_id": a.ID, "status": status, "decision": a.Status,
+	out := map[string]any{"request_id": a.ID, "status": status, "decision": a.Status,
 		"node_id": b.InstanceID, "subject": a.Subject, "kind": a.Kind, "resource": resource,
 		"access": access, "delegation_ttl_seconds": int64(a.TTL.Seconds()), "approval_expires_at": a.ExpiresAt, "retry_after_seconds": 3,
-		"authoritative": true})
+		"authoritative": true}
+	// Only the original authenticated requester receives the live, independently
+	// approved shell.admin grant. Never create or renew a grant from polling.
+	if status == "approved" && a.Kind == "capability" && len(a.Capabilities) == 1 && a.Capabilities[0] == "shell.admin" {
+		g, err := b.State.ApprovalCapabilityGrant(ctx, a)
+		if err != nil {
+			return deny(req.ID, "state_error", "approval outcome requires operator inspection")
+		}
+		switch {
+		case g.Revoked:
+			out["status"] = "revoked"
+		case !time.Now().Before(g.ExpiresAt):
+			out["status"] = "expired"
+		case b.Policy == nil || !b.Policy.CanGrant("shell.admin"):
+			out["status"] = "unavailable"
+		default:
+			out["grant_id"] = g.ID
+			out["grant_expires_at"] = g.ExpiresAt
+		}
+	}
+	return ok(req.ID, out)
 }
 
 func (b *Broker) cancelApproval(ctx context.Context, req wire.Request) wire.Response {

@@ -1024,7 +1024,7 @@ func (b *Broker) handle(ctx context.Context, req wire.Request) wire.Response {
 		if err != nil {
 			return deny(req.ID, "state_error", err.Error())
 		}
-		if !valid {
+		if !valid || !b.Policy.CanGrant("shell.admin") {
 			return deny(req.ID, "permission_denied", "valid shell.admin grant required")
 		}
 		return b.startShellJob(ctx, req, true)
@@ -1214,6 +1214,11 @@ func (b *Broker) startShellJob(ctx context.Context, req wire.Request, admin bool
 		return deny(req.ID, "state_error", rootsErr.Error())
 	}
 	isolateFilesystem := !admin && !b.Policy.ShellMayReadHost()
+	// Infinity elevation preserves the workspace mount/scan boundary.
+	// Host administration remains in the typed Broker tools.
+	if admin && os.Getenv("VPS_AGENT_INFINITY_PROTECTED_ROOT") != "" {
+		isolateFilesystem = true
+	}
 	// Infinity isolates a shell to its explicitly chosen workspace. Scanning
 	// only that subtree and mounting only that subtree must remain coupled:
 	// scanning less while mounting all of /opt would expose sibling secrets.

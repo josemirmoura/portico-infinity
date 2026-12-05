@@ -257,7 +257,7 @@ jobs:
             GOPATH="$GOPATH" \
             GOCACHE="$GOCACHE" \
             GOMODCACHE="$GOMODCACHE" \
-            go test -count=1 -run 'Test(SystemdRunnerSmoke|ShellWorkspaceRealSystemdSmoke|UnpolledShellReconcileRealSystemdSmoke|DurableTerminalCleanupRealSystemdSmoke)' ./internal/jobs
+            go test -count=1 -run 'Test(SystemdRunnerSmoke|ShellWorkspaceRealSystemdSmoke|UnpolledShellReconcileRealSystemdSmoke|DurableTerminalCleanupRealSystemdSmoke|ElevatedShellWorkspaceRealSystemdSmoke)' ./internal/jobs
           sudo --preserve-env=PATH env \
             VPS_AGENT_SYSTEMD_JOB_SMOKE=1 \
             GOPATH="$GOPATH" \

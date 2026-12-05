@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -154,7 +155,7 @@ func (s *Store) ApprovalAuthorityStatus(ctx context.Context, a Approval) (string
 		}
 		return "approved", nil
 	}
-	g, err := s.GetGrant(ctx, approvalGrantID(a.ID))
+	g, err := s.ApprovalCapabilityGrant(ctx, a)
 	if err != nil {
 		return "unavailable", err
 	}
@@ -165,4 +166,20 @@ func (s *Store) ApprovalAuthorityStatus(ctx context.Context, a Approval) (string
 		return "expired", nil
 	}
 	return "approved", nil
+}
+
+// ApprovalCapabilityGrant resolves the persisted grant for an approved capability
+// request. The caller must enforce requester identity and current authority.
+func (s *Store) ApprovalCapabilityGrant(ctx context.Context, a Approval) (Grant, error) {
+	if a.Status != "approved" || a.Kind != "capability" || a.Subject == "" {
+		return Grant{}, errors.New("not an approved capability request")
+	}
+	g, err := s.GetGrant(ctx, approvalGrantID(a.ID))
+	if err != nil {
+		return Grant{}, err
+	}
+	if g.Subject != a.Subject || !slices.Equal(g.Capabilities, a.Capabilities) {
+		return Grant{}, errors.New("approval grant scope mismatch")
+	}
+	return g, nil
 }
