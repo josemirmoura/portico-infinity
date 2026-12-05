@@ -137,7 +137,7 @@ func TestElevatedShellWorkspaceRealSystemdSmoke(t *testing.T) {
 	runner := SystemdRunner{}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cmd := fmt.Sprintf("set -e; test \"$(id -u)\" = 0; test \"$(cat .env 2>/dev/null || true)\" != synthetic; test ! -e %s; test ! -r /proc/1/root%s; python3 -c 'import socket,os'; python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"app.sock\")' >/dev/null 2>&1 && exit 71; python3 -c 'import os; os.open(\"queue\", os.O_RDONLY | os.O_NONBLOCK)' >/dev/null 2>&1 && exit 72; python3 -c 'import os; os.kill(1,0)' >/dev/null 2>&1 && exit 73; printf 'ADMIN_WORKSPACE_OK\\n' > marker.txt", sibling, sibling)
+	cmd := fmt.Sprintf("set -e; test \"$(id -u)\" = 0; test \"$(cat .env 2>/dev/null || true)\" != synthetic; test ! -e %s; test ! -r /proc/1/status; test ! -r /proc/1/root%s; python3 -c 'import socket,os'; python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect(\"app.sock\")' >/dev/null 2>&1 && exit 71; python3 -c 'import os; os.open(\"queue\", os.O_RDONLY | os.O_NONBLOCK)' >/dev/null 2>&1 && exit 72; python3 -c 'import os; os.kill(1,0)' >/dev/null 2>&1 && exit 73; printf 'ADMIN_WORKSPACE_OK\\n' > marker.txt", sibling, sibling)
 	job, err := runner.Start(ctx, sandbox.Spec{Unit: unit, User: "root", CWD: workspace, Command: cmd, ReadWritePaths: []string{workspace}, InaccessiblePaths: masks, IsolateFilesystem: true, Admin: true, Runtime: 15 * time.Second, MemoryMaxBytes: 64 << 20, TasksMax: 16, NetworkMode: "blocked"})
 	if err != nil {
 		t.Fatal(err)
