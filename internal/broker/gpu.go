@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,7 +17,7 @@ import (
 func gpuInfo(ctx context.Context) map[string]any {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	gpus := amdGPUInfo(hostexec.SystemPath("/sys/class/drm"))
+	gpus := amdGPUInfo(hostexec.SystemPath("/sys"))
 	out, err := hostexec.CommandContext(ctx, "nvidia-smi",
 		"--query-gpu=name,pci.bus_id,memory.total,memory.used,temperature.gpu,utilization.gpu",
 		"--format=csv,noheader,nounits").Output()
@@ -49,8 +50,8 @@ func parseNVIDIAGPUs(data string) []map[string]any {
 	return rows
 }
 
-func readGPUAttribute(path string) string {
-	f, err := os.Open(path)
+func readGPUAttribute(root *os.Root, path string) string {
+	f, err := root.Open(path)
 	if err != nil {
 		return ""
 	}
@@ -62,9 +63,14 @@ func readGPUAttribute(path string) string {
 	return strings.TrimSpace(string(data))
 }
 
-func amdGPUInfo(root string) []map[string]any {
+func amdGPUInfo(sysPath string) []map[string]any {
 	rows := make([]map[string]any, 0)
-	cards, _ := filepath.Glob(filepath.Join(root, "card[0-9]*"))
+	root, err := os.OpenRoot(sysPath)
+	if err != nil {
+		return rows
+	}
+	defer root.Close()
+	cards, _ := fs.Glob(root.FS(), "class/drm/card[0-9]*")
 	for _, card := range cards {
 		if len(rows) >= 32 {
 			break
@@ -73,21 +79,21 @@ func amdGPUInfo(root string) []map[string]any {
 			continue
 		}
 		device := filepath.Join(card, "device")
-		if readGPUAttribute(filepath.Join(device, "vendor")) != "0x1002" {
+		if readGPUAttribute(root, filepath.Join(device, "vendor")) != "0x1002" {
 			continue
 		}
-		gpu := map[string]any{"vendor": "AMD", "drm_card": filepath.Base(card), "pci_device_id": readGPUAttribute(filepath.Join(device, "device"))}
+		gpu := map[string]any{"vendor": "AMD", "drm_card": filepath.Base(card), "pci_device_id": readGPUAttribute(root, filepath.Join(device, "device"))}
 		for attr, key := range map[string]string{"mem_info_vram_total": "vram_total_mib", "mem_info_vram_used": "vram_used_mib", "gpu_busy_percent": "utilization_percent"} {
-			if n, err := strconv.ParseInt(readGPUAttribute(filepath.Join(device, attr)), 10, 64); err == nil && n >= 0 {
+			if n, err := strconv.ParseInt(readGPUAttribute(root, filepath.Join(device, attr)), 10, 64); err == nil && n >= 0 {
 				if attr != "gpu_busy_percent" {
 					n /= 1048576
 				}
 				gpu[key] = n
 			}
 		}
-		sensors, _ := filepath.Glob(filepath.Join(device, "hwmon", "hwmon*", "temp1_input"))
+		sensors, _ := fs.Glob(root.FS(), filepath.Join(device, "hwmon", "hwmon*", "temp1_input"))
 		for _, sensor := range sensors {
-			if n, err := strconv.ParseInt(readGPUAttribute(sensor), 10, 64); err == nil {
+			if n, err := strconv.ParseInt(readGPUAttribute(root, sensor), 10, 64); err == nil {
 				gpu["temperature_c"] = float64(n) / 1000
 				break
 			}
