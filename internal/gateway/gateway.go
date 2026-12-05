@@ -569,6 +569,15 @@ func newMCPServer(exec Executor, metrics *runtimeMetrics) *mcp.Server {
 			return nil, out, nil
 		})
 
+	mcp.AddTool(server, annotatedTool("system.gpu", "Return read-only NVIDIA and AMD GPU metrics when policy permits."),
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, map[string]any, error) {
+			var out map[string]any
+			if err := s.call(ctx, "system.gpu", "", "inspect", nil, &out, false, ""); err != nil {
+				return nil, out, err
+			}
+			return nil, out, nil
+		})
+
 	mcp.AddTool(server, annotatedTool("process.list", "List bounded process metadata without command-line arguments or environment."),
 		func(ctx context.Context, _ *mcp.CallToolRequest, in limitInput) (*mcp.CallToolResult, map[string]any, error) {
 			var out map[string]any
